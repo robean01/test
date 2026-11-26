@@ -52,3 +52,20 @@ func TestCatalogueRejectsWrites(t *testing.T) {
 		t.Fatalf("status = %d", response.Code)
 	}
 }
+
+func TestListenAddress(t *testing.T) {
+	tests := []struct{ name, addr, port, want string }{
+		{"container default", "", "", ":8080"},
+		{"buildpack port", "", "9090", ":9090"},
+		{"explicit address", "127.0.0.1:8181", "9090", "127.0.0.1:8181"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("ADDR", tt.addr)
+			t.Setenv("PORT", tt.port)
+			if got := listenAddress(); got != tt.want {
+				t.Fatalf("listenAddress() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

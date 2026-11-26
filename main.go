@@ -99,11 +99,21 @@ func newRouter() http.Handler {
 	return r
 }
 
-func main() {
-	addr := os.Getenv("ADDR")
-	if addr == "" {
-		addr = "127.0.0.1:8080"
+// listenAddress supports buildpack PORT conventions and Kubernetes pod networking.
+// ADDR remains available as an explicit override, including for local-only use.
+func listenAddress() string {
+	if addr := os.Getenv("ADDR"); addr != "" {
+		return addr
 	}
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	return ":" + port
+}
+
+func main() {
+	addr := listenAddress()
 	server := &http.Server{Addr: addr, Handler: newRouter(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Printf("Fieldnotes listening on http://%s", addr)
 	log.Fatal(server.ListenAndServe())
