@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"embed"
 	"encoding/json"
+	"errors"
 	"html/template"
 	"io/fs"
 	"log"
@@ -27,13 +30,6 @@ type workshop struct {
 	Description string `json:"description"`
 }
 
-// This catalogue is fixed source data. Requests never modify it.
-var catalogue = []workshop{
-	{"making-space", "Making space for good ideas", "Design", "90 minutes", "Turn a blank page into a clear direction. Explore practical sketching and simple ways to develop an idea with other people."},
-	{"web-fundamentals", "A friendlier introduction to the web", "Technology", "2 hours", "Discover how pages, requests and browsers fit together, then build a small page of your own."},
-	{"better-stories", "Small stories, bigger impact", "Writing", "60 minutes", "Find the useful detail in everyday experiences and shape it into a short story people will remember."},
-}
-
 type pageData struct {
 	Title     string
 	Query     string
@@ -41,7 +37,7 @@ type pageData struct {
 	Workshop  workshop
 }
 
-func newRouter() http.Handler {
+func newRouter(store workshopStore) http.Handler {
 	pages := make(map[string]*template.Template)
 	for _, page := range []string{"home", "detail", "not-found"} {
 		pages[page] = template.Must(template.ParseFS(assets, "templates/layout.html", "templates/"+page+".html"))
@@ -72,20 +68,26 @@ func newRouter() http.Handler {
 	r.Handle("/static/*", http.StripPrefix("/static/", http.FileServer(http.FS(static))))
 	r.Get("/", func(w http.ResponseWriter, req *http.Request) {
 		query := strings.TrimSpace(req.URL.Query().Get("q"))
-		matches := make([]workshop, 0)
-		for _, item := range catalogue {
-			if strings.Contains(strings.ToLower(item.Title+" "+item.Category+" "+item.Description), strings.ToLower(query)) {
-				matches = append(matches, item)
-			}
+		ctx, cancel := context.WithTimeout(req.Context(), 5*time.Second)
+		defer cancel()
+		matches, err := store.List(ctx, query)
+		if err != nil {
+			http.Error(w, "Catalogue temporarily unavailable", http.StatusServiceUnavailable)
+			return
 		}
 		render(w, http.StatusOK, "home", pageData{Title: "Workshops", Query: query, Workshops: matches})
 	})
 	r.Get("/workshops/{slug}", func(w http.ResponseWriter, req *http.Request) {
-		for _, item := range catalogue {
-			if item.Slug == chi.URLParam(req, "slug") {
-				render(w, http.StatusOK, "detail", pageData{Title: item.Title, Workshop: item})
-				return
-			}
+		ctx, cancel := context.WithTimeout(req.Context(), 5*time.Second)
+		defer cancel()
+		item, err := store.Find(ctx, chi.URLParam(req, "slug"))
+		if err == nil {
+			render(w, http.StatusOK, "detail", pageData{Title: item.Title, Workshop: item})
+			return
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "Catalogue temporarily unavailable", http.StatusServiceUnavailable)
+			return
 		}
 		render(w, http.StatusNotFound, "not-found", pageData{Title: "Page not found"})
 	})
@@ -113,8 +115,14 @@ func listenAddress() string {
 }
 
 func main() {
+	db, err := openDatabase()
+	if err != nil {
+		// Do not print connection strings, credentials, or certificate contents.
+		log.Fatal("Unable to configure MySQL; check DB_* and the supplied CA certificate")
+	}
+	defer db.Close()
 	addr := listenAddress()
-	server := &http.Server{Addr: addr, Handler: newRouter(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Addr: addr, Handler: newRouter(mysqlWorkshopStore{db: db}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Printf("Fieldnotes listening on http://%s", addr)
 	log.Fatal(server.ListenAndServe())
 }

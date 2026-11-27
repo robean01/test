@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -8,7 +11,7 @@ import (
 )
 
 func TestRoutes(t *testing.T) {
-	router := newRouter()
+	router := newRouter(testStore{})
 	tests := []struct {
 		name, path   string
 		status       int
@@ -47,7 +50,7 @@ func TestRoutes(t *testing.T) {
 
 func TestCatalogueRejectsWrites(t *testing.T) {
 	response := httptest.NewRecorder()
-	newRouter().ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("title=changed")))
+	newRouter(testStore{}).ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("title=changed")))
 	if response.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d", response.Code)
 	}
@@ -67,5 +70,48 @@ func TestListenAddress(t *testing.T) {
 				t.Fatalf("listenAddress() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// Fixtures exist only in tests; the running app exclusively uses MySQL.
+type testStore struct{ broken bool }
+
+func (s testStore) List(ctx context.Context, query string) ([]workshop, error) {
+	if s.broken {
+		return nil, errors.New("database offline")
+	}
+	items := []workshop{
+		{Slug: "making-space", Title: "Making space for good ideas", Category: "Design"},
+		{Slug: "web-fundamentals", Title: "A friendlier introduction to the web", Category: "Technology"},
+		{Slug: "better-stories", Title: "Small stories, bigger impact", Category: "Writing"},
+	}
+	matches := []workshop{}
+	for _, item := range items {
+		if strings.Contains(strings.ToLower(item.Title+" "+item.Category), strings.ToLower(query)) {
+			matches = append(matches, item)
+		}
+	}
+	return matches, nil
+}
+func (s testStore) Find(ctx context.Context, slug string) (workshop, error) {
+	if s.broken {
+		return workshop{}, errors.New("database offline")
+	}
+	items, _ := s.List(ctx, "")
+	for _, item := range items {
+		if item.Slug == slug {
+			return item, nil
+		}
+	}
+	return workshop{}, sql.ErrNoRows
+}
+
+func TestDatabaseFailureDoesNotLookLikeAnEmptyCatalogue(t *testing.T) {
+	for _, path := range []string{"/", "/workshops/making-space"} {
+		response := httptest.NewRecorder()
+		newRouter(testStore{broken: true}).ServeHTTP(response, httptest.NewRequest("GET", path, nil))
+		if response.Code != 503 {
+			t.Fatalf("%s: got %d", path, response.Code)
+		}
 	}
 }
